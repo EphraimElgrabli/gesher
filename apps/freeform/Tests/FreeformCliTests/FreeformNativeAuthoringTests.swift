@@ -10,6 +10,7 @@ import XCTest
 /// Never touches the user's real group container or personal boards.
 final class FreeformNativeAuthoringTests: XCTestCase {
     private var tempHome: URL!
+    private var restoreContainerLookup: (() -> Void)?
 
     override func setUpWithError() throws {
         guard FreeformNativeBridge.status().isAvailable else {
@@ -20,12 +21,32 @@ final class FreeformNativeAuthoringTests: XCTestCase {
         let boardsDir = tempHome.appendingPathComponent(
             "Library/Group Containers/group.com.apple.freeform/Boards", isDirectory: true)
         try FileManager.default.createDirectory(at: boardsDir, withIntermediateDirectories: true)
+        try redirectSideStore(to: boardsDir.deletingLastPathComponent())
         // Bootstrap an empty native boards.db in the isolated directory using Freeform's own store.
         let bridge = try FreeformNativeBridge.load()
         try bridge.withStore(at: boardsDir) { _ in }
     }
 
+    private func redirectSideStore(to container: URL) throws {
+        let selector = #selector(FileManager.containerURL(forSecurityApplicationGroupIdentifier:))
+        let method = try XCTUnwrap(class_getInstanceMethod(FileManager.self, selector))
+        let original = method_getImplementation(method)
+        typealias Lookup = @convention(c) (FileManager, Selector, NSString) -> NSURL?
+        let lookup = unsafeBitCast(original, to: Lookup.self)
+        let fixture: @convention(block) (FileManager, NSString) -> NSURL? = { manager, identifier in
+            if identifier == "group.com.apple.freeform" { return container as NSURL }
+            return lookup(manager, selector, identifier)
+        }
+        let replacement = imp_implementationWithBlock(fixture)
+        method_setImplementation(method, replacement)
+        restoreContainerLookup = {
+            method_setImplementation(method, original)
+            imp_removeBlock(replacement)
+        }
+    }
+
     override func tearDownWithError() throws {
+        restoreContainerLookup?()
         if let tempHome {
             try? FileManager.default.removeItem(at: tempHome)
         }
