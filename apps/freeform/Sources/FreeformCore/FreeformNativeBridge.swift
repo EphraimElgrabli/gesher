@@ -36,6 +36,7 @@ public enum FreeformAuthoringStatus: Sendable, Equatable {
 public final class FreeformNativeBridge: @unchecked Sendable {
     struct Offsets: Sendable {
         let version: String
+        let supportsShareInReadOnlyStore: Bool
         let storeInit: UInt
         let fetchBoards: UInt
         let makeNewBoard: UInt
@@ -97,6 +98,7 @@ public final class FreeformNativeBridge: @unchecked Sendable {
         // macOS 27.0 (26A428), Freeform 5.0 (656.1.2)
         "F65BAD7D-30CD-3E6A-BA48-0C8C23C9C446": Offsets(
             version: "5.0 (656.1.2)",
+            supportsShareInReadOnlyStore: true,
             storeInit: 0x877cc0,
             fetchBoards: 0x808a44,
             makeNewBoard: 0x131c270,
@@ -118,6 +120,7 @@ public final class FreeformNativeBridge: @unchecked Sendable {
         // macOS 27.3 (26C62), Freeform 5.2 (656.60.8)
         "3DC4179F-8DBE-3D8F-8042-C84EA1109126": Offsets(
             version: "5.2 (656.60.8)",
+            supportsShareInReadOnlyStore: false,
             storeInit: 0x88c2e4,
             fetchBoards: 0x81b234,
             makeNewBoard: 0x13b61a8,
@@ -570,7 +573,7 @@ public final class FreeformNativeBridge: @unchecked Sendable {
     }
 
     /// Loads an existing board by UUID into a live `CRLBoard` hydrated with all its items.
-    func loadBoard(in store: AnyObject, id targetUUID: UUID) throws -> AnyObject {
+    func loadBoard(in store: AnyObject, id targetUUID: UUID, readOnlyStore: Bool = false) throws -> AnyObject {
         let fetchResult = try fetchAllBoards(in: store, includeDeleted: false)
         guard let (_, tupleValue) = findBoardEntry(in: fetchResult, uuid: targetUUID) else {
             throw AgentError.notFound("board", targetUUID.uuidString)
@@ -584,7 +587,12 @@ public final class FreeformNativeBridge: @unchecked Sendable {
         let boardData = fields[0].value as AnyObject
         let rootData = fields[1].value as AnyObject
         let altData = fields[2].value as AnyObject
-        let ckShare = Mirror(reflecting: fields[3].value).children.first.map { $0.value as AnyObject }
+        let ckShare: AnyObject?
+        if readOnlyStore && !offsets.supportsShareInReadOnlyStore {
+            ckShare = nil
+        } else {
+            ckShare = Mirror(reflecting: fields[3].value).children.first.map { $0.value as AnyObject }
+        }
         let makeUnsupported = (fields[4].value as? Bool) ?? false
 
         guard
