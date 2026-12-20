@@ -1317,7 +1317,7 @@ public final class FreeformWriter: @unchecked Sendable {
         let bridge = try bridgeFactory()
         let snapshot = try withReadOnlyStoreCopy(at: location) { copyDir in
             try bridge.withStore(at: copyDir) { nativeStore in
-                let nativeBoard = try bridge.loadBoard(in: nativeStore, id: boardUUID, readOnlyStore: true)
+                let nativeBoard = try bridge.loadBoard(in: nativeStore, id: boardUUID)
                 guard let item = bridge.getObjectArg(nativeBoard, "getBoardItemForUUID:", tableUUID as NSUUID) else {
                     throw AgentError.notFound("table", itemID)
                 }
@@ -1380,7 +1380,7 @@ public final class FreeformWriter: @unchecked Sendable {
         let bridge = try bridgeFactory()
         let data = try withReadOnlyStoreCopy(at: location) { copyDir in
             try bridge.withStore(at: copyDir) { nativeStore in
-                let nativeBoard = try bridge.loadBoard(in: nativeStore, id: boardUUID, readOnlyStore: true)
+                let nativeBoard = try bridge.loadBoard(in: nativeStore, id: boardUUID)
                 return try bridge.renderBoard(nativeBoard, format: format)
             }
         }
@@ -1403,7 +1403,7 @@ public final class FreeformWriter: @unchecked Sendable {
         let bridge = try bridgeFactory()
         let scenes = try withReadOnlyStoreCopy(at: location) { copyDir in
             try bridge.withStore(at: copyDir) { nativeStore in
-                let nativeBoard = try bridge.loadBoard(in: nativeStore, id: boardUUID, readOnlyStore: true)
+                let nativeBoard = try bridge.loadBoard(in: nativeStore, id: boardUUID)
                 return bridge.listScenes(on: nativeBoard)
             }
         }
