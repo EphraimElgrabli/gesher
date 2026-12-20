@@ -34,6 +34,17 @@ public enum FreeformAuthoringStatus: Sendable, Equatable {
 /// presence, selector presence and ivar layout; any unrecognized Freeform build fails cleanly with
 /// `unsupportedPrivateAPI` rather than calling unvalidated addresses.
 public final class FreeformNativeBridge: @unchecked Sendable {
+    struct TableRowABI: Sendable {
+        let commandInit: UInt
+        let rowDataMetadata: UInt
+        let insertPositionMetadata: UInt
+        let heightRegisterInit: UInt
+        let heightRegisterWitness: UInt
+        let emptyDictionary: UInt
+        let cellIDMetadata: UInt
+        let cellsCreationInit: UInt
+    }
+
     struct Offsets: Sendable {
         let version: String
         let seedsBoardWithCKShare: Bool
@@ -54,6 +65,7 @@ public final class FreeformNativeBridge: @unchecked Sendable {
         let boardCRDTDataMetadataAccessor: UInt
         let insertStyleCopyHelper: UInt
         let insertStyleTypeAccessor: UInt
+        let tableRow: TableRowABI?
     }
 
     /// Structural anchors resolvable across macOS/Freeform generations without hardcoded offsets.
@@ -115,7 +127,8 @@ public final class FreeformNativeBridge: @unchecked Sendable {
             undeleteBoard: 0x800dbc,
             boardCRDTDataMetadataAccessor: 0xde3594,
             insertStyleCopyHelper: 0x66f874,
-            insertStyleTypeAccessor: 0xde3ee0
+            insertStyleTypeAccessor: 0xde3ee0,
+            tableRow: nil
         ),
         // macOS 27.3 (26C62), Freeform 5.2 (656.60.8)
         "3DC4179F-8DBE-3D8F-8042-C84EA1109126": Offsets(
@@ -137,7 +150,11 @@ public final class FreeformNativeBridge: @unchecked Sendable {
             undeleteBoard: 0x813398,
             boardCRDTDataMetadataAccessor: 0xf87658,
             insertStyleCopyHelper: 0x673878,
-            insertStyleTypeAccessor: 0xf87f60
+            insertStyleTypeAccessor: 0xf87f60,
+            tableRow: TableRowABI(
+                commandInit: 0xa0be8c, rowDataMetadata: 0xc1259c, insertPositionMetadata: 0xa0c890,
+                heightRegisterInit: 0x1458ef4, heightRegisterWitness: 0x9f98c0, emptyDictionary: 0x19a42f0,
+                cellIDMetadata: 0xc194e8, cellsCreationInit: 0xa188d4)
         ),
     ]
 
@@ -950,6 +967,116 @@ public final class FreeformNativeBridge: @unchecked Sendable {
         }
         return FreeformTableSnapshot(
             id: itemUUIDString(tableItem) ?? "", rows: rows, columns: cols, rtl: rtl, cells: grid)
+    }
+
+    func makeInsertTableRowCommand(tableItem: AnyObject, before rowID: UUID?) throws -> AnyObject {
+        guard let abi = offsets.tableRow,
+            let commandClass = NSClassFromString("Freeform.CRLCommandTableInsertRow")
+        else {
+            throw PlatformError.unsupportedPrivateAPI(
+                selector: "CRLCommandTableInsertRow", reason: "Row insertion is not verified for this Freeform build.")
+        }
+        typealias MetadataAccessor = @convention(c) (UInt) -> UnsafeRawPointer
+        let rowMetadata = unsafeBitCast(fnPtr(abi.rowDataMetadata), to: MetadataAccessor.self)(0)
+        let positionMetadata = unsafeBitCast(fnPtr(abi.insertPositionMetadata), to: MetadataAccessor.self)(0)
+        let rowType = unsafeBitCast(rowMetadata, to: Any.Type.self)
+        let positionType = unsafeBitCast(positionMetadata, to: Any.Type.self)
+        let fields = rowMetadata.advanced(by: 2 * MemoryLayout<UInt>.size).assumingMemoryBound(to: UInt32.self)
+        let dictionaryOffset = Int(fields[1])
+        let tagger = try DynamicRuntime.resolveFirstSymbol(
+            candidates: ["swift_storeEnumTagMultiPayload"], feature: "Swift table row insertion position")
+        typealias SetTag = @convention(c) (UnsafeMutableRawPointer, UnsafeRawPointer, UInt32) -> Void
+        let setTag = unsafeBitCast(tagger, to: SetTag.self)
+        typealias RegisterWitness = @convention(c) () -> UnsafeRawPointer
+        let witness = unsafeBitCast(fnPtr(abi.heightRegisterWitness), to: RegisterWitness.self)()
+        let heightType = unsafeBitCast(Optional<Float>.self, to: UInt.self)
+        let automaticHeight: Float? = nil
+
+        return try withTemporaryValue(of: rowType) { rowData, rowSize in
+            try withTemporaryValue(of: positionType) { position, positionSize in
+                guard fields[0] == 0, dictionaryOffset > 0,
+                    dictionaryOffset + MemoryLayout<UInt>.size == rowSize,
+                    positionSize > MemoryLayout<UUID>.size
+                else {
+                    throw PlatformError.unsupportedPrivateAPI(
+                        selector: "CRLCommandTableInsertRow", reason: "Unexpected row insertion value layout.")
+                }
+                withUnsafePointer(to: automaticHeight) { height in
+                    ObjCCallSwiftValue3(
+                        fnPtr(abi.heightRegisterInit), UInt(bitPattern: height), heightType,
+                        UInt(bitPattern: witness), rowData)
+                }
+                rowData.storeBytes(
+                    of: fnPtr(abi.emptyDictionary).load(as: UInt.self), toByteOffset: dictionaryOffset, as: UInt.self)
+                if let rowID {
+                    position.storeBytes(of: rowID, as: UUID.self)
+                    setTag(position, positionMetadata, 0)
+                } else {
+                    setTag(position, positionMetadata, 2)
+                }
+                guard
+                    let command = ObjCCallSwiftSelf6(
+                        fnPtr(abi.commandInit), allocRaw(commandClass),
+                        UInt(bitPattern: Unmanaged.passRetained(tableItem).toOpaque()), UInt(bitPattern: rowData),
+                        UInt(bitPattern: position), 0, 0, 0)
+                else {
+                    throw PlatformError.saveFailed("Freeform could not create the table row insertion command.")
+                }
+                return Unmanaged<AnyObject>.fromOpaque(command).takeRetainedValue()
+            }
+        }
+    }
+
+    func tableRowIDs(_ tableItem: AnyObject) -> [UUID] {
+        ((getObject(tableItem, "allRowIDs") as? [NSUUID]) ?? []).map { $0 as UUID }
+    }
+
+    func makeCreateTableCellsCommand(tableItem: AnyObject, rowID: UUID) throws -> AnyObject {
+        guard let abi = offsets.tableRow,
+            let commandClass = NSClassFromString("Freeform.CRLCommandTableCellsCreation")
+        else {
+            throw PlatformError.unsupportedPrivateAPI(
+                selector: "CRLCommandTableCellsCreation", reason: "Table cell creation is not verified for this build.")
+        }
+        let columnIDs = ((getObject(tableItem, "allColumnIDs") as? [NSUUID]) ?? []).map { $0 as UUID }
+        guard !columnIDs.isEmpty, columnIDs.count == getInt(tableItem, "columnCount") else {
+            throw PlatformError.fetchFailed("Freeform table column identifiers are unavailable.")
+        }
+        typealias MetadataAccessor = @convention(c) (UInt) -> UnsafeRawPointer
+        let metadata = unsafeBitCast(fnPtr(abi.cellIDMetadata), to: MetadataAccessor.self)(0)
+        let type = unsafeBitCast(metadata, to: Any.Type.self)
+        func make<CellID>(_: CellID.Type) throws -> AnyObject {
+            guard MemoryLayout<CellID>.size == MemoryLayout<(UUID, UUID)>.size,
+                MemoryLayout<CellID>.alignment == MemoryLayout<(UUID, UUID)>.alignment
+            else {
+                throw PlatformError.unsupportedPrivateAPI(
+                    selector: "CRLTableItem.CellID", reason: "Unexpected table cell identifier layout.")
+            }
+            let cells = UnsafeMutablePointer<[CellID]>.allocate(capacity: 1)
+            cells.initialize(to: columnIDs.map { unsafeBitCast((rowID, $0), to: CellID.self) })
+            defer { cells.deallocate() }
+            guard
+                let command = ObjCCallSwiftSelf6(
+                    fnPtr(abi.cellsCreationInit), allocRaw(commandClass),
+                    UInt(bitPattern: Unmanaged.passRetained(tableItem).toOpaque()),
+                    UnsafeRawPointer(cells).load(as: UInt.self), 0, 0, 0, 0)
+            else {
+                throw PlatformError.saveFailed("Freeform could not create the table cell initialization command.")
+            }
+            return Unmanaged<AnyObject>.fromOpaque(command).takeRetainedValue()
+        }
+        return try _openExistential(type, do: make)
+    }
+
+    private func withTemporaryValue<Result>(
+        of type: Any.Type, _ body: (UnsafeMutableRawPointer, Int) throws -> Result
+    ) rethrows -> Result {
+        func allocate<Value>(_: Value.Type) throws -> Result {
+            let value = UnsafeMutablePointer<Value>.allocate(capacity: 1)
+            defer { value.deallocate() }
+            return try body(UnsafeMutableRawPointer(value), MemoryLayout<Value>.size)
+        }
+        return try _openExistential(type, do: allocate)
     }
 
     /// Finds the `CRLWPStorage` for cell (row, col) in a `CRLTableItem` and creates an in-place text replace command.

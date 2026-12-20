@@ -86,6 +86,50 @@ final class FreeformNativeAuthoringTests: XCTestCase {
         return (code, try? JSONDecoder().decode(JSONValue.self, from: Data(out.utf8)), out)
     }
 
+    func testAddTableRowPreservesExistingRowsAndAllowsEditingBlankCells() throws {
+        if try FreeformNativeBridge.load().offsets.tableRow == nil {
+            throw XCTSkip("Table row insertion is not verified for this Freeform build.")
+        }
+        let (createCode, created, createOutput) = run(["boards", "create", "QA-gesher-table-row"])
+        XCTAssertEqual(createCode, 0, createOutput)
+        let board = try XCTUnwrap(created?["board"]?["id"]?.stringValue)
+        let (addCode, added, addOutput) = run([
+            "items", "add-table", board, "--cells", #"[["Model","Status"],["First","Open"]]"#,
+        ])
+        XCTAssertEqual(addCode, 0, addOutput)
+        let table = try XCTUnwrap(added?["item"]?["id"]?.stringValue)
+        let command = ["items", "table-add-row", board, "--item", table]
+        let revision = try XCTUnwrap(added?["revision"]?.stringValue)
+        let (appendCode, appended, appendOutput) = run(command + ["--cell", "Last", "--if-revision", revision])
+        XCTAssertEqual(appendCode, 0, appendOutput)
+        XCTAssertEqual(appended?["table"]?["id"], .string(table))
+        XCTAssertNotEqual(appended?["revision"]?.stringValue, revision)
+        let (staleCode, staleJSON, _) = run(command + ["--if-revision", revision])
+        XCTAssertEqual(staleCode, 1)
+        XCTAssertEqual(staleJSON?["error"]?["code"], "revision_mismatch")
+        XCTAssertEqual(
+            appended?["table"]?["cells"],
+            .array([.array(["Model", "Status"]), .array(["First", "Open"]), .array(["Last", ""])]))
+
+        let (insertCode, _, insertOutput) = run(command + ["--row", "1"])
+        XCTAssertEqual(insertCode, 0, insertOutput)
+        let (editCode, _, editOutput) = run([
+            "items", "table-set-cell", board, "--item", table, "--row", "1", "--column", "1", "--text", "Ready",
+        ])
+        XCTAssertEqual(editCode, 0, editOutput)
+        let (invalidIndexCode, _, _) = run(command + ["--row", "5"])
+        XCTAssertEqual(invalidIndexCode, 64)
+        let (tooManyCellsCode, _, _) = run(command + ["--cell", "one", "--cell", "two", "--cell", "three"])
+        XCTAssertEqual(tooManyCellsCode, 64)
+        let (readCode, saved, readOutput) = run(["items", "table-get", board, "--item", table])
+        XCTAssertEqual(readCode, 0, readOutput)
+        XCTAssertEqual(
+            saved?["table"]?["cells"],
+            .array([
+                .array(["Model", "Status"]), .array(["", "Ready"]), .array(["First", "Open"]), .array(["Last", ""]),
+            ]))
+    }
+
     /// Issue #1 Acceptance Criterion 1: create a board with 5 separately editable nodes at requested
     /// coordinates and 4 bound connectors, read back exact values, edit one node's text/color/position,
     /// delete one node with documented connector behavior, and confirm unrelated items are unchanged.

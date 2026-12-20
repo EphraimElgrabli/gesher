@@ -572,6 +572,45 @@ enum SetTableCell: AgentOperation {
     }
 }
 
+enum AddTableRow: AgentOperation {
+    struct Input: Decodable, Sendable {
+        var board: String
+        var item: String
+        var row: Int?
+        var cell: [String]?
+        var ifRevision: String?
+    }
+
+    static let path = ["items", "table-add-row"]
+    static let summary = "Append or insert an editable row in an existing Freeform table."
+    static let effect = OperationEffect.write
+    static let params: [Param] = [
+        .string("board", "Board title or id.", required: true, positional: true),
+        .string("item", "Table item UUID.", required: true),
+        .integer("row", "0-based insertion index. Omit to append.", min: 0),
+        .list("cell", "Cell value in column order (repeatable). Missing values are left blank."),
+        .string("ifRevision", "Only save if the board still matches this revision."),
+    ]
+    static let examples = [
+        "items table-add-row 'Roadmap' --item 00000000-0000-0000-0000-000000000001 --cell Design --cell Open"
+    ]
+
+    static func validate(_ input: Input) throws {
+        guard UUID(uuidString: input.item) != nil else {
+            throw AgentError.invalid("Invalid table item UUID '\(input.item)'.")
+        }
+    }
+
+    static func run(_ input: Input, _ context: FreeformContext) throws -> TableOutput {
+        let result = try context.writer.addTableRow(
+            board: input.board, itemID: input.item, row: input.row, cells: input.cell ?? [],
+            ifRevision: input.ifRevision)
+        return TableOutput(
+            board: result.board.id, title: result.board.title, revision: result.board.revision,
+            table: TableData(result.table), sync: context.writer.lastWriteSync)
+    }
+}
+
 enum GroupItems: AgentOperation {
     struct Input: Decodable, Sendable {
         var board: String

@@ -40,6 +40,7 @@ commands with `~/.local/bin/freeform-cli <command> --help`.
   - `items_add_text` and `items_add_sticky` support rich text styling (`fontSize`, `bold`, `italic`, `underline`, `strikethrough`, `textColor`, `align`) with automatic Hebrew/Arabic RTL direction.
   - `items_add_shape` places shapes with fill, stroke, text and rotation.
   - `items_add_table` creates empty or pre-populated tables (`cells: [[...]]`); `items_table_set_cell` edits any single cell in place while preserving the table UUID.
+  - `items_table_add_row` appends a row or inserts before the 0-based `row` index (verified on Freeform 5.2). Pass optional `cell: ["value", ...]` in column order. The table and existing rows retain their IDs.
   - `items_connect` creates a native connector bound to two item ids (moves with connected nodes).
   - `items_update` edits `text`, `x`/`y`/`width`/`height`/`angle`, `fill`, `stroke`,
     `strokeWidth`, `strokePattern`, `headEnd`/`tailEnd`, `from`/`to`, `shape` (replace shape),

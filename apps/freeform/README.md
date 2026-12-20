@@ -28,6 +28,7 @@ freeform-cli items add-shape 'System Architecture' --shape rounded_rectangle --t
 freeform-cli items add-sticky 'System Architecture' --text 'Note' --x 420 --y 180 --fill yellow --bold
 freeform-cli items add-table 'System Architecture' --cells '[["Task","Status"],["Auth","Done"]]' --x 100 --y 360
 freeform-cli items table-get 'System Architecture' --item <tableId>
+freeform-cli items table-add-row 'System Architecture' --item <tableId> --cell 'Search' --cell 'Open'
 freeform-cli items table-set-cell 'System Architecture' --item <tableId> --row 1 --column 1 --text 'Shipped'
 freeform-cli items connect 'System Architecture' --from <id1> --to <id2> --style orthogonal
 freeform-cli items update 'System Architecture' --item <id1> --x 140 --y 200 --fill green --text 'API Gateway' --shape star --description 'Core API'
@@ -65,6 +66,9 @@ freeform-cli items add 'Trip ideas' --url https://www.apple.com --file ~/Picture
     (`item_locked`), support optimistic concurrency via `--if-revision`, and verify every mutation
     by reading back from a fresh store snapshot. Changes sync to iCloud the next time Freeform opens
     (`sync: "pending_until_app_launch"`), or immediately in the background via `boards sync`.
+- `items table-add-row` appends by default. Pass `--row` to insert before a zero-based index and
+  repeat `--cell` in column order. Insertion preserves the table and existing row IDs. The row
+  insertion ABI is verified for Freeform 5.2 (656.60.8).
 - **How media/file imports work.** `items add` (and `boards create` with `--file`, `--url`,
   `--folder`, or while Freeform is running) uses Freeform's import inbox (`Import/<UUID>/Manifest.plist`).
   Hidden files, `~/Library` (iCloud Drive excepted), system files and key/credential files are refused;

@@ -53,6 +53,10 @@ NS_ASSUME_NONNULL_END
 // Swift resilient value return in x8; class/method self in x20. arm64 only.
 uintptr_t ObjCCallSwiftMethodValue(void * _Nonnull function, void * _Nullable swiftSelf, uintptr_t argument0, uintptr_t argument1, void * _Nullable indirectResult);
 
+void ObjCCallSwiftValue3(
+    void * _Nonnull function, uintptr_t argument0, uintptr_t argument1, uintptr_t argument2,
+    void * _Nonnull indirectResult);
+
 // A Swift method with self in x20 and four direct argument words in x0-x3 (e.g. an array, an
 // object and a closure's function and context). arm64 only.
 void ObjCCallSwiftMethod4(void * _Nonnull function, void * _Nullable swiftSelf, uintptr_t argument0, uintptr_t argument1, uintptr_t argument2, uintptr_t argument3);

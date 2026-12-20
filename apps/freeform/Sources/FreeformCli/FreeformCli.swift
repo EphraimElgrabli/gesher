@@ -25,7 +25,7 @@ enum FreeformApp {
                 items_list read a temporary copy of the store (titles, folders, favorites, item text, \
                 positions, sizes, colors, stacking order, connector endpoints, revisions); search finds text, \
                 links and file names across boards. Native authoring (items_add_text, items_add_shape, \
-                items_add_sticky, items_add_table, items_table_set_cell, items_connect, items_update, \
+                items_add_sticky, items_add_table, items_table_add_row, items_table_set_cell, items_connect, items_update, \
                 items_delete, items_duplicate, items_group, items_ungroup, items_align, diagram_create, \
                 boards_rename, boards_favorite, boards_appearance, boards_delete, boards_restore) writes \
                 through Freeform's own command engine and verifies every change on readback. If Freeform is \
@@ -63,6 +63,7 @@ enum FreeformApp {
                 AnyOperation(AddStickyItem.self),
                 AnyOperation(AddTableItem.self),
                 AnyOperation(GetTable.self),
+                AnyOperation(AddTableRow.self),
                 AnyOperation(SetTableCell.self),
                 AnyOperation(ConnectItems.self),
                 AnyOperation(UpdateItem.self),
