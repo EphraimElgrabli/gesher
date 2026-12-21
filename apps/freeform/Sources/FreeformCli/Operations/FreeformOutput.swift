@@ -237,6 +237,7 @@ struct TableData: Encodable, Sendable {
     let columns: Int
     let rtl: Bool
     let cells: [[String]]
+    let images: [FreeformTableImage]
 
     init(_ snapshot: FreeformTableSnapshot) {
         id = snapshot.id
@@ -244,6 +245,7 @@ struct TableData: Encodable, Sendable {
         columns = snapshot.columns
         rtl = snapshot.rtl
         cells = snapshot.cells
+        images = snapshot.images
     }
 }
 

@@ -21,8 +21,8 @@ Every Gesher tool, and whether a third-party app could do the same job through a
 | Notes | 31 | 0 | 0 | 31 |
 | Maps | 6 | 5 | 1 | 0 |
 | Weather | 10 | 5 | 1 | 4 |
-| Freeform | 33 | 0 | 0 | 33 |
-| **Total** | **146** | **44** | **11** | **91** |
+| Freeform | 34 | 0 | 0 | 34 |
+| **Total** | **147** | **44** | **11** | **92** |
 
 ## Every tool
 
@@ -165,6 +165,7 @@ Every Gesher tool, and whether a third-party app could do the same job through a
 | Freeform | `freeform-cli items add-table` | private | no | no framework and no scripting dictionary |  | `apps/freeform/Sources/FreeformCli/Operations/AuthoringOperations.swift` |
 | Freeform | `freeform-cli items table-get` | private | no | no framework and no scripting dictionary |  | `apps/freeform/Sources/FreeformCli/Operations/AuthoringOperations.swift` |
 | Freeform | `freeform-cli items table-add-row` | private | no | no framework and no scripting dictionary |  | `apps/freeform/Sources/FreeformCli/Operations/AuthoringOperations.swift` |
+| Freeform | `freeform-cli items table-attach-image` | private | no | no framework and no scripting dictionary |  | `apps/freeform/Sources/FreeformCli/Operations/AuthoringOperations.swift` |
 | Freeform | `freeform-cli items table-set-cell` | private | no | no framework and no scripting dictionary |  | `apps/freeform/Sources/FreeformCli/Operations/AuthoringOperations.swift` |
 | Freeform | `freeform-cli items connect` | private | no | no framework and no scripting dictionary |  | `apps/freeform/Sources/FreeformCli/Operations/AuthoringOperations.swift` |
 | Freeform | `freeform-cli items update` | private | no | no framework and no scripting dictionary |  | `apps/freeform/Sources/FreeformCli/Operations/AuthoringOperations.swift` |

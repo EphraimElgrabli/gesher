@@ -484,12 +484,19 @@ public struct FreeformTableSpec: Sendable {
     }
 }
 
+public struct FreeformTableImage: Sendable, Equatable, Encodable {
+    public let id: String
+    public let row: Int
+    public let column: Int
+}
+
 public struct FreeformTableSnapshot: Sendable, Equatable {
     public let id: String
     public let rows: Int
     public let columns: Int
     public let rtl: Bool
     public let cells: [[String]]
+    public let images: [FreeformTableImage]
 }
 
 public struct FreeformTableResult: Sendable {
@@ -1359,6 +1366,65 @@ public final class FreeformWriter: @unchecked Sendable {
             }
             let (readback, _) = try readbackBoard(boardUUID.uuidString, at: location)
             return FreeformTableResult(board: readback, table: updatedTable)
+        }
+    }
+
+    public func attachTableImage(
+        board selector: String, itemID: String, imageID: String, row: Int, column: Int, ifRevision: String? = nil
+    ) throws -> FreeformTableResult {
+        guard let tableID = UUID(uuidString: itemID), let photoID = UUID(uuidString: imageID), tableID != photoID else {
+            throw AgentError.invalid("Provide distinct table and image UUIDs.")
+        }
+        return try withBoardWrite(selector, ifRevision: ifRevision) { location, _, boardUUID in
+            let bridge = try bridgeFactory()
+            let target = FreeformTableImage(id: photoID.uuidString, row: row, column: column)
+            try bridge.withStore(at: location.database.deletingLastPathComponent()) { store in
+                let board = try bridge.loadBoard(in: store, id: boardUUID)
+                guard let table = bridge.getObjectArg(board, "getBoardItemForUUID:", tableID as NSUUID) else {
+                    throw AgentError.notFound("table", itemID)
+                }
+                guard table.responds(to: NSSelectorFromString("rowCount")) else {
+                    throw AgentError.invalid("The destination must be a table.")
+                }
+                try requireUnlocked(table, id: itemID, bridge: bridge)
+                let rows = bridge.tableRowIDs(table)
+                let columns = bridge.getObject(table, "allColumnIDs") as? [NSUUID] ?? []
+                guard rows.indices.contains(row), columns.indices.contains(column) else {
+                    throw AgentError.invalid("Table cell is out of bounds.")
+                }
+                guard let photo = bridge.getObjectArg(board, "getBoardItemForUUID:", photoID as NSUUID) else {
+                    throw AgentError.notFound("image", imageID)
+                }
+                guard let imageClass = NSClassFromString("Freeform.CRLImageItem"), photo.isKind(of: imageClass),
+                    let root = bridge.getObject(board, "rootContainer"),
+                    bridge.getObject(photo, "parentContainerItem") === root
+                else {
+                    throw AgentError.invalid("Provide a top-level image on this board.")
+                }
+                try requireUnlocked(photo, id: imageID, bridge: bridge)
+                guard !bridge.readTable(table).images.contains(where: { $0.row == row && $0.column == column }) else {
+                    throw AgentError.invalid("This cell already contains an image.")
+                }
+                let command = try bridge.makeTableAnchorCommand(
+                    item: photo, row: rows[row], column: columns[column] as UUID)
+                let cc = bridge.makeCommandController(for: board)
+                bridge.withCommandGroup(on: cc) {
+                    bridge.enqueue(bridge.makeReparentCommand(destinationContainer: table, items: [photo]), on: cc)
+                    bridge.enqueue(command, on: cc)
+                }
+                guard bridge.readTable(table).images.contains(target) else {
+                    throw PlatformError.saveFailed("Freeform did not anchor the image.")
+                }
+                try bridge.saveBoard(board)
+            }
+            guard let readback = try? getTable(board: boardUUID.uuidString, itemID: itemID),
+                readback.table.images.contains(target)
+            else {
+                throw PlatformError.mutationUnverified(
+                    type: "image", id: imageID,
+                    reason: "Could not verify the saved anchor. Read the table before retrying.")
+            }
+            return readback
         }
     }
 

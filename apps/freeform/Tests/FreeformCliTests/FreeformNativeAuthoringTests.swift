@@ -86,6 +86,26 @@ final class FreeformNativeAuthoringTests: XCTestCase {
         return (code, try? JSONDecoder().decode(JSONValue.self, from: Data(out.utf8)), out)
     }
 
+    func testTableImageRejectsInvalidTargetsWithoutChangingBoard() throws {
+        let (_, created, _) = run(["boards", "create", "QA-gesher-table-image"])
+        let board = try XCTUnwrap(created?["board"]?["id"]?.stringValue)
+        let (_, added, _) = run(["items", "add-table", board, "--cells", #"[["Model","Photo"],["First",""]]"#])
+        let table = try XCTUnwrap(added?["item"]?["id"]?.stringValue)
+        let (_, shape, _) = run(["items", "add-shape", board, "--text", "Shape", "--x", "50", "--y", "100"])
+        let shapeID = try XCTUnwrap(shape?["item"]?["id"]?.stringValue)
+        let revision = try XCTUnwrap(shape?["revision"]?.stringValue)
+        let command = ["items", "table-attach-image", board, "--item", table, "--row", "1", "--column", "1", "--image"]
+        XCTAssertEqual(run(command + [table]).0, 64)
+        XCTAssertEqual(run(command + [shapeID]).0, 64)
+        XCTAssertEqual(run(command + [shapeID, "--if-revision", "stale"]).1?["error"]?["code"], "revision_mismatch")
+        let invalid = ["items", "table-attach-image", board, "--item", table, "--row", "2", "--column", "0", "--image"]
+        XCTAssertEqual(run(invalid + [UUID().uuidString]).0, 64)
+        let (_, result, _) = run(["items", "table-get", board, "--item", table])
+        XCTAssertEqual(result?["revision"]?.stringValue, revision)
+        XCTAssertEqual(result?["table"]?["images"], .array([]))
+        XCTAssertEqual(result?["table"]?["cells"], .array([.array(["Model", "Photo"]), .array(["First", ""])]))
+    }
+
     func testAddTableRowPreservesExistingRowsAndAllowsEditingBlankCells() throws {
         if try FreeformNativeBridge.load().offsets.tableRow == nil {
             throw XCTSkip("Table row insertion is not verified for this Freeform build.")

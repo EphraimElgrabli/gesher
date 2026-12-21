@@ -43,6 +43,7 @@ public final class FreeformNativeBridge: @unchecked Sendable {
         let emptyDictionary: UInt
         let cellIDMetadata: UInt
         let cellsCreationInit: UInt
+        let anchorInit: UInt
     }
 
     struct Offsets: Sendable {
@@ -154,7 +155,7 @@ public final class FreeformNativeBridge: @unchecked Sendable {
             tableRow: TableRowABI(
                 commandInit: 0xa0be8c, rowDataMetadata: 0xc1259c, insertPositionMetadata: 0xa0c890,
                 heightRegisterInit: 0x1458ef4, heightRegisterWitness: 0x9f98c0, emptyDictionary: 0x19a42f0,
-                cellIDMetadata: 0xc194e8, cellsCreationInit: 0xa188d4)
+                cellIDMetadata: 0xc194e8, cellsCreationInit: 0xa188d4, anchorInit: 0x12d7104)
         ),
     ]
 
@@ -965,8 +966,23 @@ public final class FreeformNativeBridge: @unchecked Sendable {
             else { continue }
             grid[rIdx][cIdx] = plainText(of: storage)
         }
+        var images: [FreeformTableImage] = []
+        if tableItem.responds(to: NSSelectorFromString("anchoredItems")),
+            let items = getObject(tableItem, "anchoredItems") as? [AnyObject],
+            let imageClass = NSClassFromString("Freeform.CRLImageItem")
+        {
+            for item in items where item.isKind(of: imageClass) {
+                let anchor = Reflected(item)["itemData.commonCRDTData.parentAffinity.tableAnchorHint.parentCellId"]
+                guard let id = itemUUIDString(item), let row = anchor?["rowID"]?.value as? UUID,
+                    let column = anchor?["columnID"]?.value as? UUID,
+                    let r = rowIDs.firstIndex(of: row.uuidString), let c = colIDs.firstIndex(of: column.uuidString)
+                else { continue }
+                images.append(FreeformTableImage(id: id, row: r, column: c))
+            }
+        }
         return FreeformTableSnapshot(
-            id: itemUUIDString(tableItem) ?? "", rows: rows, columns: cols, rtl: rtl, cells: grid)
+            id: itemUUIDString(tableItem) ?? "", rows: rows, columns: cols, rtl: rtl, cells: grid,
+            images: images.sorted { ($0.row, $0.column, $0.id) < ($1.row, $1.column, $1.id) })
     }
 
     func makeInsertTableRowCommand(tableItem: AnyObject, before rowID: UUID?) throws -> AnyObject {
@@ -1066,6 +1082,38 @@ public final class FreeformNativeBridge: @unchecked Sendable {
             return Unmanaged<AnyObject>.fromOpaque(command).takeRetainedValue()
         }
         return try _openExistential(type, do: make)
+    }
+
+    func makeTableAnchorCommand(item: AnyObject, row: UUID, column: UUID) throws -> AnyObject {
+        guard let abi = offsets.tableRow,
+            let commandClass = NSClassFromString("_TtGC8Freeform28CRLCommandSetTableAnchorHintCS_12CRLBoardItem_"),
+            let hintType = _typeByName("8Freeform18CRLTableAnchorHintV"),
+            item.responds(to: NSSelectorFromString("geometryForTableAnchorHint")),
+            let geometry = getObject(item, "geometryForTableAnchorHint")
+        else {
+            throw PlatformError.unsupportedPrivateAPI(
+                selector: "CRLCommandSetTableAnchorHint", reason: "Table anchors are unavailable for this build.")
+        }
+        let size = getCGSize(geometry, "size")
+        let empty = fnPtr(abi.emptyDictionary).load(as: UInt.self)
+        let hint = (
+            row, column, Float(10), Float(10), Float(size.width), Float(size.height),
+            Float(getDouble(geometry, "angle")), true, true, false, false, empty, empty
+        )
+        return try withTemporaryValue(of: hintType) { value, count in
+            guard count == MemoryLayout.size(ofValue: hint) else {
+                throw PlatformError.unsupportedPrivateAPI(
+                    selector: "CRLTableAnchorHint", reason: "Unexpected anchor layout.")
+            }
+            withUnsafeBytes(of: hint) { value.copyMemory(from: $0.baseAddress!, byteCount: count) }
+            guard
+                let command = ObjCCallSwiftSelf6(
+                    fnPtr(abi.anchorInit), allocRaw(commandClass),
+                    UInt(bitPattern: Unmanaged.passRetained(item).toOpaque()),
+                    UInt(bitPattern: value), 0, 0, 0, 0)
+            else { throw PlatformError.saveFailed("Could not create a table anchor.") }
+            return Unmanaged<AnyObject>.fromOpaque(command).takeRetainedValue()
+        }
     }
 
     private func withTemporaryValue<Result>(

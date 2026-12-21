@@ -64,6 +64,7 @@ enum FreeformApp {
                 AnyOperation(AddTableItem.self),
                 AnyOperation(GetTable.self),
                 AnyOperation(AddTableRow.self),
+                AnyOperation(AttachTableImage.self),
                 AnyOperation(SetTableCell.self),
                 AnyOperation(ConnectItems.self),
                 AnyOperation(UpdateItem.self),
