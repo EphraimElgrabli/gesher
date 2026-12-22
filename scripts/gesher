@@ -255,7 +255,7 @@ maybe_check_and_prompt_update() {
     "" | -h | --help | help | version | --version | update | rollback | uninstall) return 0 ;;
   esac
   # Never interfere with MCP stdio or JSON output commands.
-  [[ "$second" == mcp || "$second" == schema || "$second" == --json ]] && return 0
+  [[ "$second" == mcp || "$second" == schema || " $* " == *" --json "* ]] && return 0
   [[ -f "${release}/install.sh" ]] || return 0
 
   local installed state policy skipped latest url newer stale

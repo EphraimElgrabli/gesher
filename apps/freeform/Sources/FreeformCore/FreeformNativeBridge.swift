@@ -152,6 +152,7 @@ public final class FreeformNativeBridge: @unchecked Sendable {
     let canvasImagerClass: AnyClass
     let tableProviderClass: AnyClass
     let geometryClass: AnyClass
+    let pathSourceClass: AnyClass
     let colorFillClass: AnyClass
     let strokeClass: AnyClass
     let strokePatternClass: AnyClass
@@ -276,6 +277,7 @@ public final class FreeformNativeBridge: @unchecked Sendable {
         canvasImagerClass = try requireClass("CRLCanvasImager")
         tableProviderClass = try requireClass("Freeform.CRLTableItemProvider")
         geometryClass = try requireClass("CRLCanvasInfoGeometry")
+        pathSourceClass = try requireClass("CRLPathSource")
         colorFillClass = try requireClass("CRLColorFill")
         strokeClass = try requireClass("CRLStroke")
         strokePatternClass = try requireClass("CRLStrokePattern")
@@ -324,6 +326,14 @@ public final class FreeformNativeBridge: @unchecked Sendable {
         try requireSelector(canvasImagerClass, "pdfData")
         try requireSelector(canvasImagerClass, "pngData")
         try requireSelector(geometryClass, "initWithPosition:size:angle:")
+        try requireSelector(
+            geometryClass, "initWithPosition:size:widthValid:heightValid:horizontalFlip:verticalFlip:angle:")
+        try requireSelector(geometryClass, "widthValid")
+        try requireSelector(geometryClass, "heightValid")
+        try requireSelector(geometryClass, "horizontalFlip")
+        try requireSelector(geometryClass, "verticalFlip")
+        try requireSelector(pathSourceClass, "scaleToNaturalSize:")
+        try requireSelector(pathSourceClass, "naturalSize")
         try requireSelector(colorFillClass, "colorWithRed:green:blue:alpha:", classMethod: true)
         try requireSelector(strokeClass, "strokeWithColor:width:pattern:", classMethod: true)
         try requireSelector(
@@ -803,11 +813,38 @@ public final class FreeformNativeBridge: @unchecked Sendable {
 
     // MARK: - ObjC Value & Item Constructors
 
-    func makeGeometry(x: Double, y: Double, width: Double, height: Double, angle: Double = 0) -> AnyObject {
-        typealias Fn = @convention(c) (UnsafeMutableRawPointer, Selector, CGPoint, CGSize, Double) -> AnyObject
+    struct NativeItemGeometry: Sendable, Equatable {
+        let x: Double
+        let y: Double
+        let width: Double
+        let height: Double
+        let widthValid: Bool
+        let heightValid: Bool
+        let horizontalFlip: Bool
+        let verticalFlip: Bool
+        let angle: Double
+    }
+
+    func makeGeometry(
+        x: Double, y: Double, width: Double, height: Double, widthValid: Bool = true, heightValid: Bool = true,
+        horizontalFlip: Bool = false, verticalFlip: Bool = false, angle: Double = 0
+    ) -> AnyObject {
+        typealias Fn =
+            @convention(c) (
+                UnsafeMutableRawPointer, Selector, CGPoint, CGSize, Bool, Bool, Bool, Bool, Double
+            ) -> AnyObject
         return unsafeBitCast(msgSend, to: Fn.self)(
-            allocRaw(geometryClass), NSSelectorFromString("initWithPosition:size:angle:"),
-            CGPoint(x: x, y: y), CGSize(width: width, height: height), angle)
+            allocRaw(geometryClass),
+            NSSelectorFromString("initWithPosition:size:widthValid:heightValid:horizontalFlip:verticalFlip:angle:"),
+            CGPoint(x: x, y: y), CGSize(width: width, height: height),
+            widthValid, heightValid, horizontalFlip, verticalFlip, angle)
+    }
+
+    func scaledPathSource(_ pathSource: AnyObject, to size: CGSize) -> AnyObject {
+        let copy = getObject(pathSource, "copy") ?? pathSource
+        typealias Fn = @convention(c) (AnyObject, Selector, CGSize) -> Void
+        unsafeBitCast(msgSend, to: Fn.self)(copy, NSSelectorFromString("scaleToNaturalSize:"), size)
+        return copy
     }
 
     func makeColorFill(_ color: FreeformColor) -> AnyObject {
@@ -1223,11 +1260,23 @@ public final class FreeformNativeBridge: @unchecked Sendable {
         (getObject(item, "id") as? NSUUID)?.uuidString
     }
 
-    func itemGeometryRect(_ item: AnyObject) -> (x: Double, y: Double, width: Double, height: Double, angle: Double)? {
+    func itemGeometry(_ item: AnyObject) -> NativeItemGeometry? {
         guard let geometry = getObject(item, "geometry") else { return nil }
         let pos = getCGPoint(geometry, "position")
         let size = getCGSize(geometry, "size")
+        let widthValid = getBool(geometry, "widthValid")
+        let heightValid = getBool(geometry, "heightValid")
+        let horizontalFlip = getBool(geometry, "horizontalFlip")
+        let verticalFlip = getBool(geometry, "verticalFlip")
         let angle = getDouble(geometry, "angle")
-        return (pos.x, pos.y, size.width, size.height, angle)
+        return NativeItemGeometry(
+            x: pos.x, y: pos.y, width: size.width, height: size.height,
+            widthValid: widthValid, heightValid: heightValid,
+            horizontalFlip: horizontalFlip, verticalFlip: verticalFlip, angle: angle)
+    }
+
+    func itemGeometryRect(_ item: AnyObject) -> (x: Double, y: Double, width: Double, height: Double, angle: Double)? {
+        guard let g = itemGeometry(item) else { return nil }
+        return (g.x, g.y, g.width, g.height, g.angle)
     }
 }

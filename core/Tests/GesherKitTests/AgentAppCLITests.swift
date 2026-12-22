@@ -50,9 +50,38 @@ final class AgentAppCLITests: XCTestCase {
     func testJSONInputEqualsFlags() {
         let app = makeFixtureApp()
         let viaJSON = run(app, ["item", "add", "--json", #"{"name":["A"],"dryRun":true}"#])
+        let viaInlineJSON = run(app, ["item", "add", #"--json={"name":["A"],"dryRun":true}"#])
         let viaFlags = run(app, ["item", "add", "A", "--dry-run"])
         XCTAssertEqual(viaJSON.out, viaFlags.out)
+        XCTAssertEqual(viaInlineJSON.out, viaFlags.out)
         XCTAssertEqual(run(app, ["item", "list"]).out.components(separatedBy: "\"id\"").count - 1, 2)
+    }
+
+    func testJSONFlagWorksAsBooleanOutputFlag() {
+        let app = makeFixtureApp()
+        let expected = #"{"id":"i-1","name":"Groceries"}"#
+        for args in [
+            ["item", "get", "groceries", "--json"],
+            ["item", "get", "--json", "groceries"],
+            ["--json", "item", "get", "groceries"],
+            ["item", "get", "groceries", "--format", "pretty", "--json"],
+        ] {
+            let result = run(app, args)
+            XCTAssertEqual(result.code, 0, args.joined(separator: " "))
+            XCTAssertEqual(result.out, expected, args.joined(separator: " "))
+        }
+        let listWithJSON = run(app, ["item", "list", "--json"])
+        XCTAssertEqual(listWithJSON.code, 0)
+        XCTAssertEqual(listWithJSON.out, run(app, ["item", "list"]).out)
+
+        let doctorWithJSON = run(app, ["doctor", "--json"])
+        XCTAssertEqual(doctorWithJSON.code, 0)
+        XCTAssertTrue(doctorWithJSON.out.hasPrefix("{"))
+
+        // Malformed JSON payloads after --json still fail with invalid_argument (64).
+        XCTAssertEqual(run(app, ["item", "add", "--json", "{bad}"]).code, 64)
+        XCTAssertEqual(run(app, ["item", "add", "--json", "[1,2]"]).code, 64)
+        XCTAssertEqual(run(app, ["item", "add", "--json=not-json"]).code, 64)
     }
 
     func testObjectParamAcceptsJSONTextFromCLI() throws {

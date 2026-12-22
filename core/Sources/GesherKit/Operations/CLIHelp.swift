@@ -20,7 +20,7 @@ enum CLIHelp {
             "",
             "Options for every command:",
             "  --format json|pretty  JSON (default, compact) or human-readable text",
-            "  --json '{...}'        Pass all parameters as one JSON object (as MCP would)",
+            "  --json                Output compact JSON (default); or --json '{...}' to pass input JSON",
             "  --input FILE|-        Read that JSON object from a file or stdin",
             "",
             "Selectors accept a name (case/accent-insensitive, unique prefix) or an id.",

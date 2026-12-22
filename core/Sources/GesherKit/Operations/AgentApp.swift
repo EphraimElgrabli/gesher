@@ -102,15 +102,46 @@ public final class AgentApp<Context>: @unchecked Sendable {
         stderr: (String) -> Void = { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
     ) -> Int32 {
         var format = "json"
-        var args = arguments
-        if let index = args.firstIndex(where: { $0 == "--format" || $0.hasPrefix("--format=") }) {
-            if args[index] == "--format", index + 1 < args.count {
-                format = args[index + 1]
-                args.removeSubrange(index...index + 1)
-            } else {
-                format = String(args[index].dropFirst("--format=".count))
-                args.remove(at: index)
+        var args: [String] = []
+        var argIndex = 0
+        var flagsEnded = false
+        while argIndex < arguments.count {
+            let token = arguments[argIndex]
+            if flagsEnded {
+                args.append(token)
+                argIndex += 1
+                continue
             }
+            if token == "--" {
+                flagsEnded = true
+                args.append(token)
+                argIndex += 1
+                continue
+            }
+            if token == "--format", argIndex + 1 < arguments.count {
+                format = arguments[argIndex + 1]
+                argIndex += 2
+                continue
+            }
+            if token.hasPrefix("--format=") {
+                format = String(token.dropFirst("--format=".count))
+                argIndex += 1
+                continue
+            }
+            if token == "--json" {
+                let next = argIndex + 1 < arguments.count ? arguments[argIndex + 1] : nil
+                if let next, CLIArguments.looksLikeJSONPayload(next) {
+                    args.append(token)
+                    args.append(next)
+                    argIndex += 2
+                } else {
+                    format = "json"
+                    argIndex += 1
+                }
+                continue
+            }
+            args.append(token)
+            argIndex += 1
         }
         let pretty = format == "pretty"
         func fail(_ error: AgentError) -> Int32 {

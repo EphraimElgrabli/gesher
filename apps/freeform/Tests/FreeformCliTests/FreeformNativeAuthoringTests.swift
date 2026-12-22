@@ -592,6 +592,171 @@ final class FreeformNativeAuthoringTests: XCTestCase {
         XCTAssertFalse(FreeformImporter.liveRefreshEnabled(environment: ["GESHER_FREEFORM_LIVE_REFRESH": "0"]))
         XCTAssertTrue(FreeformImporter.liveRefreshEnabled(environment: ["GESHER_FREEFORM_LIVE_REFRESH": "1"]))
     }
+
+    /// Verifies the 150x150 text box fix across add-text, duplicate, update, align, diagram create,
+    /// add-shape and add-sticky, plus `--json` as a boolean flag on freeform-cli commands.
+    func testDynamicAndFixedTextBoxGeometryPathSourceSyncAndJSONFlag() throws {
+        let (createCode, createJSON, createOut) = run(["boards", "create", "QA-gesher-textbox-sizing"])
+        XCTAssertEqual(createCode, 0, createOut)
+        let boardID = try XCTUnwrap(createJSON?["board"]?["id"]?.stringValue)
+
+        // 1. Dynamic text box (no width/height): width/height omitted in JSON, widthValid=false, heightValid=false.
+        let (dynCode, dynJSON, dynOut) = run([
+            "items", "add-text", boardID, "--text", "Dynamic label", "--x", "100", "--y", "80",
+        ])
+        XCTAssertEqual(dynCode, 0, dynOut)
+        let dynID = try XCTUnwrap(dynJSON?["item"]?["id"]?.stringValue)
+        XCTAssertNil(dynJSON?["item"]?["width"])
+        XCTAssertNil(dynJSON?["item"]?["height"])
+
+        // 2. Styled dynamic text box (attributed string, no width/height): stays dynamic.
+        let (styledCode, styledJSON, styledOut) = run([
+            "items", "add-text", boardID, "--text", "Styled dynamic", "--x", "100", "--y", "140",
+            "--font-size", "22", "--bold",
+        ])
+        XCTAssertEqual(styledCode, 0, styledOut)
+        let styledID = try XCTUnwrap(styledJSON?["item"]?["id"]?.stringValue)
+        XCTAssertNil(styledJSON?["item"]?["width"])
+        XCTAssertNil(styledJSON?["item"]?["height"])
+
+        // 3. Width-only text box (wraps at 120pt, dynamic height): width present, height omitted.
+        let (wrapCode, wrapJSON, wrapOut) = run([
+            "items", "add-text", boardID, "--text", "Wrapped paragraph", "--x", "100", "--y", "200", "--width", "120",
+        ])
+        XCTAssertEqual(wrapCode, 0, wrapOut)
+        let wrapID = try XCTUnwrap(wrapJSON?["item"]?["id"]?.stringValue)
+        XCTAssertEqual(wrapJSON?["item"]?["width"], 120)
+        XCTAssertNil(wrapJSON?["item"]?["height"])
+
+        // 4. Small fixed text box (64x28): pathSource.naturalSize and bezierPath.bounds must be 64x28, not 150x150.
+        let (fixCode, fixJSON, fixOut) = run([
+            "items", "add-text", boardID, "--text", "Tiny", "--x", "100", "--y", "280", "--width", "64", "--height",
+            "28",
+        ])
+        XCTAssertEqual(fixCode, 0, fixOut)
+        let fixID = try XCTUnwrap(fixJSON?["item"]?["id"]?.stringValue)
+        XCTAssertEqual(fixJSON?["item"]?["width"], 64)
+        XCTAssertEqual(fixJSON?["item"]?["height"], 28)
+
+        // 5. Duplicate, move and align dynamic text boxes without losing dynamic autosizing.
+        let (dupCode, dupJSON, dupOut) = run([
+            "items", "duplicate", boardID, "--item", dynID, "--dx", "50", "--dy", "40",
+        ])
+        XCTAssertEqual(dupCode, 0, dupOut)
+        let dupItem = try XCTUnwrap(dupJSON?["items"]?.arrayValue?.first)
+        let dupID = try XCTUnwrap(dupItem["id"]?.stringValue)
+        XCTAssertEqual(dupItem["x"], 150)
+        XCTAssertEqual(dupItem["y"], 120)
+        XCTAssertNil(dupItem["width"])
+        XCTAssertNil(dupItem["height"])
+
+        let (moveCode, moveJSON, moveOut) = run([
+            "items", "update", boardID, "--item", dynID, "--x", "240", "--y", "90",
+        ])
+        XCTAssertEqual(moveCode, 0, moveOut)
+        XCTAssertEqual(moveJSON?["item"]?["x"], 240)
+        XCTAssertEqual(moveJSON?["item"]?["y"], 90)
+        XCTAssertNil(moveJSON?["item"]?["width"])
+        XCTAssertNil(moveJSON?["item"]?["height"])
+
+        let (alignCode, alignJSON, alignOut) = run([
+            "items", "align", boardID, "--item", dynID, "--item", dupID, "--mode", "top",
+        ])
+        XCTAssertEqual(alignCode, 0, alignOut)
+        for item in alignJSON?["items"]?.arrayValue ?? [] {
+            XCTAssertEqual(item["y"], 90)
+            XCTAssertNil(item["width"])
+            XCTAssertNil(item["height"])
+        }
+
+        // 6. Shape (80x40), sticky (180x110) and resized fixed text box (95x36) sync pathSource.naturalSize.
+        let (_, shapeJSON, _) = run([
+            "items", "add-shape", boardID, "--shape", "rounded_rectangle", "--x", "400", "--y", "80",
+            "--width", "80", "--height", "40", "--fill", "blue",
+        ])
+        let shapeID = try XCTUnwrap(shapeJSON?["item"]?["id"]?.stringValue)
+        let (_, stickyJSON, _) = run([
+            "items", "add-sticky", boardID, "--text", "Small sticky", "--x", "400", "--y", "160",
+            "--width", "180", "--height", "110", "--fill", "yellow",
+        ])
+        let stickyID = try XCTUnwrap(stickyJSON?["item"]?["id"]?.stringValue)
+        let (resizeCode, resizeJSON, resizeOut) = run([
+            "items", "update", boardID, "--item", fixID, "--width", "95", "--height", "36",
+        ])
+        XCTAssertEqual(resizeCode, 0, resizeOut)
+        XCTAssertEqual(resizeJSON?["item"]?["width"], 95)
+        XCTAssertEqual(resizeJSON?["item"]?["height"], 36)
+
+        // 7. Diagram create with dynamic text node (no width/height) and fixed small text node (72x30).
+        let diagSpec =
+            #"{"nodes":[{"key":"t_dyn","type":"text","text":"Flow title","x":40,"y":400},{"key":"t_fix","type":"text","text":"Badge","x":260,"y":400,"width":72,"height":30}]}"#
+        let (diagCode, diagJSON, diagOut) = run(["diagram", "create", boardID, "--spec", diagSpec])
+        XCTAssertEqual(diagCode, 0, diagOut)
+        let diagDyn = try XCTUnwrap(diagJSON?["nodes"]?["t_dyn"])
+        let diagFix = try XCTUnwrap(diagJSON?["nodes"]?["t_fix"])
+        let diagDynID = try XCTUnwrap(diagDyn["id"]?.stringValue)
+        let diagFixID = try XCTUnwrap(diagFix["id"]?.stringValue)
+        XCTAssertNil(diagDyn["width"])
+        XCTAssertNil(diagDyn["height"])
+        XCTAssertEqual(diagFix["width"], 72)
+        XCTAssertEqual(diagFix["height"], 30)
+
+        // 8. Inspect native CRLCanvasInfoGeometry flags and CRLPathSource.naturalSize directly in the saved store.
+        let bridge = try FreeformNativeBridge.load()
+        let boardsDir = tempHome.appendingPathComponent(
+            "Library/Group Containers/group.com.apple.freeform/Boards", isDirectory: true)
+        try bridge.withStore(at: boardsDir) { nativeStore in
+            let board = try bridge.loadBoard(in: nativeStore, id: try XCTUnwrap(UUID(uuidString: boardID)))
+            func inspect(_ id: String) throws -> (FreeformNativeBridge.NativeItemGeometry, CGSize, CGRect) {
+                let item = try XCTUnwrap(
+                    bridge.getObjectArg(board, "getBoardItemForUUID:", try XCTUnwrap(UUID(uuidString: id)) as NSUUID))
+                let geom = try XCTUnwrap(bridge.itemGeometry(item))
+                let ps = try XCTUnwrap(bridge.getObject(item, "pathSource"))
+                let ns = bridge.getCGSize(ps, "naturalSize")
+                let bp = try XCTUnwrap(bridge.getObject(ps, "bezierPath"))
+                let bounds = bridge.getCGRect(bp, "bounds")
+                return (geom, ns, bounds)
+            }
+
+            for id in [dynID, styledID, dupID, diagDynID] {
+                let (g, _, _) = try inspect(id)
+                XCTAssertFalse(g.widthValid, "Expected widthValid=false for dynamic text box \(id)")
+                XCTAssertFalse(g.heightValid, "Expected heightValid=false for dynamic text box \(id)")
+                XCTAssertEqual(g.width, 0, accuracy: 0.01)
+                XCTAssertEqual(g.height, 0, accuracy: 0.01)
+            }
+
+            let (wrapG, _, _) = try inspect(wrapID)
+            XCTAssertTrue(wrapG.widthValid)
+            XCTAssertFalse(wrapG.heightValid)
+            XCTAssertEqual(wrapG.width, 120, accuracy: 0.01)
+            XCTAssertEqual(wrapG.height, 0, accuracy: 0.01)
+
+            for (id, expectedW, expectedH) in [
+                (fixID, 95.0, 36.0), (diagFixID, 72.0, 30.0), (shapeID, 80.0, 40.0), (stickyID, 180.0, 110.0),
+            ] {
+                let (g, ns, bounds) = try inspect(id)
+                XCTAssertTrue(g.widthValid)
+                XCTAssertTrue(g.heightValid)
+                XCTAssertEqual(g.width, expectedW, accuracy: 0.1)
+                XCTAssertEqual(g.height, expectedH, accuracy: 0.1)
+                XCTAssertEqual(ns.width, expectedW, accuracy: 0.1, "pathSource.naturalSize.width mismatch for \(id)")
+                XCTAssertEqual(ns.height, expectedH, accuracy: 0.1, "pathSource.naturalSize.height mismatch for \(id)")
+                XCTAssertEqual(bounds.size.width, expectedW, accuracy: 0.5, "bezierPath width mismatch for \(id)")
+                XCTAssertEqual(bounds.size.height, expectedH, accuracy: 0.5, "bezierPath height mismatch for \(id)")
+            }
+        }
+
+        // 9. `--json` works as a boolean flag on freeform-cli commands.
+        let (listJSONCode, listJSONVal, listJSONOut) = run(["items", "list", boardID, "--json"])
+        XCTAssertEqual(listJSONCode, 0, listJSONOut)
+        XCTAssertEqual(listJSONVal?["board"]?.stringValue, boardID)
+        let (listFilteredCode, listFilteredVal, listFilteredOut) = run([
+            "items", "list", boardID, "--type", "text", "--json",
+        ])
+        XCTAssertEqual(listFilteredCode, 0, listFilteredOut)
+        XCTAssertEqual(listFilteredVal?["total"], 7)
+    }
 }
 
 private extension JSONValue {

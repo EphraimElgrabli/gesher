@@ -760,6 +760,24 @@ public final class FreeformWriter: @unchecked Sendable {
         }
     }
 
+    /// Keeps `CRLShapeItem.pathSource.naturalSize` synchronized with fixed `geometry.size`.
+    /// Freeform's `CRLCommandSetInfoGeometry` only updates `geometry`; for non-autosizing shapes
+    /// (`widthValid && heightValid`), `CRLShapeLayout` and `CRLShapeRep` hit-testing read `pathSource`
+    /// directly, so an unscaled `CRLBezierPathSource` (naturalSize 0x0 or 150x150) falls back to its
+    /// raw 150x150 template rect.
+    private func syncPathSourceIfFixed(
+        item: AnyObject, width: Double, height: Double, widthValid: Bool, heightValid: Bool,
+        bridge: FreeformNativeBridge, on cc: AnyObject
+    ) {
+        guard widthValid && heightValid && width > 0 && height > 0 else { return }
+        guard !item.isKind(of: bridge.connectionLineClass),
+            item.responds(to: NSSelectorFromString("pathSource")),
+            let pathSource = bridge.getObject(item, "pathSource")
+        else { return }
+        let scaled = bridge.scaledPathSource(pathSource, to: CGSize(width: width, height: height))
+        bridge.enqueue(bridge.makeSetPathSourceCommand(shapeItem: item, pathSource: scaled), on: cc)
+    }
+
     // MARK: - Board Lifecycle
 
     public func createBoard(title: String) throws -> FreeformBoardWriteResult {
@@ -915,12 +933,17 @@ public final class FreeformWriter: @unchecked Sendable {
                 }
                 bridge.withCommandGroup(on: cc) {
                     bridge.enqueue(bridge.makeInsertCommand(parentContainer: root, items: [item]), on: cc)
-                    let current = bridge.itemGeometryRect(item)
-                    let width = spec.width ?? current?.width ?? 220
-                    let height = spec.height ?? current?.height ?? 60
+                    let width = spec.width ?? 0
+                    let height = spec.height ?? 0
+                    let widthValid = spec.width != nil
+                    let heightValid = spec.height != nil
                     let geom = bridge.makeGeometry(
-                        x: spec.x, y: spec.y, width: width, height: height, angle: spec.angle)
+                        x: spec.x, y: spec.y, width: width, height: height,
+                        widthValid: widthValid, heightValid: heightValid, angle: spec.angle)
                     bridge.enqueue(bridge.makeSetGeometryCommand(item: item, geometry: geom), on: cc)
+                    syncPathSourceIfFixed(
+                        item: item, width: width, height: height,
+                        widthValid: widthValid, heightValid: heightValid, bridge: bridge, on: cc)
                 }
                 try bridge.saveBoard(board)
                 return id
@@ -962,6 +985,9 @@ public final class FreeformWriter: @unchecked Sendable {
                     let geom = bridge.makeGeometry(
                         x: spec.x, y: spec.y, width: spec.width, height: spec.height, angle: spec.angle)
                     bridge.enqueue(bridge.makeSetGeometryCommand(item: item, geometry: geom), on: cc)
+                    syncPathSourceIfFixed(
+                        item: item, width: spec.width, height: spec.height,
+                        widthValid: true, heightValid: true, bridge: bridge, on: cc)
                     if let fill = spec.fill {
                         bridge.enqueue(
                             bridge.makeSetFillCommand(shapeItem: item, fill: bridge.makeColorFill(fill)), on: cc)
@@ -1016,6 +1042,9 @@ public final class FreeformWriter: @unchecked Sendable {
                     let geom = bridge.makeGeometry(
                         x: spec.x, y: spec.y, width: spec.width, height: spec.height, angle: spec.angle)
                     bridge.enqueue(bridge.makeSetGeometryCommand(item: item, geometry: geom), on: cc)
+                    syncPathSourceIfFixed(
+                        item: item, width: spec.width, height: spec.height,
+                        widthValid: true, heightValid: true, bridge: bridge, on: cc)
                     if let fill = spec.fill {
                         bridge.enqueue(
                             bridge.makeSetFillCommand(shapeItem: item, fill: bridge.makeColorFill(fill)), on: cc)
@@ -1125,13 +1154,26 @@ public final class FreeformWriter: @unchecked Sendable {
                     if spec.locked == false {
                         bridge.enqueue(bridge.makeSetLockedCommand(item: item, locked: false), on: cc)
                     }
+                    let current = bridge.itemGeometry(item)
+                    let targetWidth = spec.width ?? current?.width ?? 200
+                    let targetHeight = spec.height ?? current?.height ?? 100
+                    let targetWidthValid = spec.width != nil ? true : (current?.widthValid ?? true)
+                    let targetHeightValid = spec.height != nil ? true : (current?.heightValid ?? true)
                     if spec.x != nil || spec.y != nil || spec.width != nil || spec.height != nil || spec.angle != nil {
-                        let current = bridge.itemGeometryRect(item) ?? (0, 0, 200, 100, 0)
                         let geom = bridge.makeGeometry(
-                            x: spec.x ?? current.x, y: spec.y ?? current.y,
-                            width: spec.width ?? current.width, height: spec.height ?? current.height,
-                            angle: spec.angle ?? current.angle)
+                            x: spec.x ?? current?.x ?? 0, y: spec.y ?? current?.y ?? 0,
+                            width: targetWidth, height: targetHeight,
+                            widthValid: targetWidthValid, heightValid: targetHeightValid,
+                            horizontalFlip: current?.horizontalFlip ?? false,
+                            verticalFlip: current?.verticalFlip ?? false,
+                            angle: spec.angle ?? current?.angle ?? 0)
                         bridge.enqueue(bridge.makeSetGeometryCommand(item: item, geometry: geom), on: cc)
+                        if (spec.width != nil || spec.height != nil) && spec.shape == nil {
+                            syncPathSourceIfFixed(
+                                item: item, width: targetWidth, height: targetHeight,
+                                widthValid: targetWidthValid, heightValid: targetHeightValid,
+                                bridge: bridge, on: cc)
+                        }
                     }
                     if let text = spec.text {
                         guard item.responds(to: NSSelectorFromString("textStorage")) else {
@@ -1149,10 +1191,15 @@ public final class FreeformWriter: @unchecked Sendable {
                         }
                         let factory = bridge.makeFactory(for: board)
                         let template = bridge.makeShape(factory: factory, shapeType: newShape.nativeShapeType)
-                        guard let pathSource = bridge.getObject(template, "pathSource") else {
+                        guard let rawPathSource = bridge.getObject(template, "pathSource") else {
                             throw PlatformError.saveFailed(
                                 "Could not build path source for shape '\(newShape.rawValue)'.")
                         }
+                        let pathSource =
+                            (targetWidthValid && targetHeightValid && targetWidth > 0 && targetHeight > 0)
+                            ? bridge.scaledPathSource(
+                                rawPathSource, to: CGSize(width: targetWidth, height: targetHeight))
+                            : rawPathSource
                         bridge.enqueue(bridge.makeSetPathSourceCommand(shapeItem: item, pathSource: pathSource), on: cc)
                     }
                     if let description = spec.description {
@@ -1617,10 +1664,12 @@ public final class FreeformWriter: @unchecked Sendable {
                     bridge.enqueue(bridge.makeInsertCommand(parentContainer: root, items: duplicates), on: cc)
                     if dx != 0 || dy != 0 {
                         for dup in duplicates {
-                            if let rect = bridge.itemGeometryRect(dup) {
+                            if let g = bridge.itemGeometry(dup) {
                                 let moved = bridge.makeGeometry(
-                                    x: rect.x + dx, y: rect.y + dy, width: rect.width, height: rect.height,
-                                    angle: rect.angle)
+                                    x: g.x + dx, y: g.y + dy, width: g.width, height: g.height,
+                                    widthValid: g.widthValid, heightValid: g.heightValid,
+                                    horizontalFlip: g.horizontalFlip, verticalFlip: g.verticalFlip,
+                                    angle: g.angle)
                                 bridge.enqueue(bridge.makeSetGeometryCommand(item: dup, geometry: moved), on: cc)
                             }
                         }
@@ -1757,6 +1806,10 @@ public final class FreeformWriter: @unchecked Sendable {
                     let y: Double
                     let width: Double
                     let height: Double
+                    let widthValid: Bool
+                    let heightValid: Bool
+                    let horizontalFlip: Bool
+                    let verticalFlip: Bool
                     let angle: Double
                 }
                 let entries: [Entry] = try uuids.map { uuid in
@@ -1764,37 +1817,38 @@ public final class FreeformWriter: @unchecked Sendable {
                         throw AgentError.notFound("item", uuid.uuidString)
                     }
                     try requireUnlocked(obj, id: uuid.uuidString, bridge: bridge)
-                    guard let r = bridge.itemGeometryRect(obj) else {
+                    guard let g = bridge.itemGeometry(obj) else {
                         throw AgentError.invalid("Item '\(uuid.uuidString)' has no canvas geometry.")
                     }
                     return Entry(
-                        id: uuid.uuidString, object: obj, x: r.x, y: r.y, width: r.width, height: r.height,
-                        angle: r.angle)
+                        id: uuid.uuidString, object: obj, x: g.x, y: g.y, width: g.width, height: g.height,
+                        widthValid: g.widthValid, heightValid: g.heightValid,
+                        horizontalFlip: g.horizontalFlip, verticalFlip: g.verticalFlip, angle: g.angle)
                 }
-                var updates: [(AnyObject, Double, Double, Double, Double, Double)] = []
+                var updates: [(Entry, Double, Double)] = []
                 switch mode {
                 case .left:
                     let target = entries.map(\.x).min()!
-                    updates = entries.map { ($0.object, target, $0.y, $0.width, $0.height, $0.angle) }
+                    updates = entries.map { ($0, target, $0.y) }
                 case .right:
                     let target = entries.map { $0.x + $0.width }.max()!
-                    updates = entries.map { ($0.object, target - $0.width, $0.y, $0.width, $0.height, $0.angle) }
+                    updates = entries.map { ($0, target - $0.width, $0.y) }
                 case .center:
                     let minX = entries.map(\.x).min()!
                     let maxX = entries.map { $0.x + $0.width }.max()!
                     let mid = (minX + maxX) / 2
-                    updates = entries.map { ($0.object, mid - $0.width / 2, $0.y, $0.width, $0.height, $0.angle) }
+                    updates = entries.map { ($0, mid - $0.width / 2, $0.y) }
                 case .top:
                     let target = entries.map(\.y).min()!
-                    updates = entries.map { ($0.object, $0.x, target, $0.width, $0.height, $0.angle) }
+                    updates = entries.map { ($0, $0.x, target) }
                 case .bottom:
                     let target = entries.map { $0.y + $0.height }.max()!
-                    updates = entries.map { ($0.object, $0.x, target - $0.height, $0.width, $0.height, $0.angle) }
+                    updates = entries.map { ($0, $0.x, target - $0.height) }
                 case .middle:
                     let minY = entries.map(\.y).min()!
                     let maxY = entries.map { $0.y + $0.height }.max()!
                     let mid = (minY + maxY) / 2
-                    updates = entries.map { ($0.object, $0.x, mid - $0.height / 2, $0.width, $0.height, $0.angle) }
+                    updates = entries.map { ($0, $0.x, mid - $0.height / 2) }
                 case .distributeHorizontal:
                     let sorted = entries.sorted { $0.x < $1.x }
                     let firstX = sorted.first!.x
@@ -1803,7 +1857,7 @@ public final class FreeformWriter: @unchecked Sendable {
                     let gap = (lastRight - firstX - totalWidth) / Double(sorted.count - 1)
                     var cursor = firstX
                     for entry in sorted {
-                        updates.append((entry.object, cursor, entry.y, entry.width, entry.height, entry.angle))
+                        updates.append((entry, cursor, entry.y))
                         cursor += entry.width + gap
                     }
                 case .distributeVertical:
@@ -1814,14 +1868,18 @@ public final class FreeformWriter: @unchecked Sendable {
                     let gap = (lastBottom - firstY - totalHeight) / Double(sorted.count - 1)
                     var cursor = firstY
                     for entry in sorted {
-                        updates.append((entry.object, entry.x, cursor, entry.width, entry.height, entry.angle))
+                        updates.append((entry, entry.x, cursor))
                         cursor += entry.height + gap
                     }
                 }
                 bridge.withCommandGroup(on: cc) {
-                    for (obj, x, y, w, h, a) in updates {
-                        let geom = bridge.makeGeometry(x: x, y: y, width: w, height: h, angle: a)
-                        bridge.enqueue(bridge.makeSetGeometryCommand(item: obj, geometry: geom), on: cc)
+                    for (entry, x, y) in updates {
+                        let geom = bridge.makeGeometry(
+                            x: x, y: y, width: entry.width, height: entry.height,
+                            widthValid: entry.widthValid, heightValid: entry.heightValid,
+                            horizontalFlip: entry.horizontalFlip, verticalFlip: entry.verticalFlip,
+                            angle: entry.angle)
+                        bridge.enqueue(bridge.makeSetGeometryCommand(item: entry.object, geometry: geom), on: cc)
                     }
                 }
                 try bridge.saveBoard(board)
@@ -1875,9 +1933,17 @@ public final class FreeformWriter: @unchecked Sendable {
                             throw PlatformError.saveFailed("New diagram node '\(node.key)' did not have an identifier.")
                         }
                         bridge.enqueue(bridge.makeInsertCommand(parentContainer: root, items: [item]), on: cc)
+                        let width = node.width ?? 0
+                        let height = node.height ?? 0
+                        let widthValid = node.width != nil
+                        let heightValid = node.height != nil
                         let geom = bridge.makeGeometry(
-                            x: node.x, y: node.y, width: node.width, height: node.height, angle: node.angle)
+                            x: node.x, y: node.y, width: width, height: height,
+                            widthValid: widthValid, heightValid: heightValid, angle: node.angle)
                         bridge.enqueue(bridge.makeSetGeometryCommand(item: item, geometry: geom), on: cc)
+                        syncPathSourceIfFixed(
+                            item: item, width: width, height: height,
+                            widthValid: widthValid, heightValid: heightValid, bridge: bridge, on: cc)
                         if let fill = node.fill {
                             bridge.enqueue(
                                 bridge.makeSetFillCommand(shapeItem: item, fill: bridge.makeColorFill(fill)), on: cc)
@@ -1962,8 +2028,8 @@ public final class FreeformWriter: @unchecked Sendable {
         let text: String?
         let x: Double
         let y: Double
-        let width: Double
-        let height: Double
+        let width: Double?
+        let height: Double?
         let angle: Double
         let fill: FreeformColor?
         let stroke: FreeformColor?
@@ -2093,11 +2159,11 @@ public final class FreeformWriter: @unchecked Sendable {
         for node in spec.nodes {
             let rawType = (node.type ?? "shape").lowercased()
             let kind: ResolvedDiagramNode.Kind
-            let fallbackSize: (Double, Double)
+            let fallbackSize: (Double?, Double?)
             switch rawType {
             case "text", "textbox", "text_box":
                 kind = .text
-                fallbackSize = (220, 60)
+                fallbackSize = (nil, nil)
             case "sticky", "sticky_note":
                 kind = .sticky
                 fallbackSize = (200, 200)
@@ -2117,10 +2183,9 @@ public final class FreeformWriter: @unchecked Sendable {
             let width = node.width ?? fallbackSize.0
             let height = node.height ?? fallbackSize.1
             let angle = node.angle ?? 0
-            guard
-                x.isFinite && y.isFinite && width.isFinite && height.isFinite && angle.isFinite && width > 0
-                    && height > 0
-            else {
+            let validWidth = width.map { $0.isFinite && $0 > 0 } ?? true
+            let validHeight = height.map { $0.isFinite && $0 > 0 } ?? true
+            guard x.isFinite && y.isFinite && angle.isFinite && validWidth && validHeight else {
                 throw AgentError.invalid("Diagram node '\(node.key)' has invalid geometry.")
             }
             let fill = try node.fill.map(FreeformColor.parse)

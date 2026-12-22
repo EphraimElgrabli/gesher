@@ -7,7 +7,8 @@ import Foundation
 /// - booleans: `--flag`, `--no-flag`, `--flag=false`
 /// - lists: repeat the flag (`--id a --id b`), or several bare values for a positional list
 /// - bare values fill the operation's positional parameter
-/// - `--json '{...}'` or `--input FILE|-` supplies the whole object (flags given too override it)
+/// - `--json` selects compact JSON output (the default), while `--json '{...}'` or `--input FILE|-`
+///   supplies the whole object (flags given too override it)
 /// - `--` ends flag parsing; negative numbers are values, not flags
 enum CLIArguments {
     static func parse(_ args: [String], params: [Param], operation: String) throws -> JSONValue {
@@ -64,12 +65,25 @@ enum CLIArguments {
                 inline = String(name[name.index(after: equals)...])
                 name = String(name[..<equals])
             }
-            if name == "json" || name == "input" {
+            if name == "json" {
+                if let inline {
+                    let base = try readJSON(inline)
+                    for (key, value) in base where object[key] == nil { object[key] = value }
+                    continue
+                }
+                if index < args.count, Self.looksLikeJSONPayload(args[index]) {
+                    let base = try readJSON(args[index])
+                    index += 1
+                    for (key, value) in base where object[key] == nil { object[key] = value }
+                }
+                continue
+            }
+            if name == "input" {
                 guard let text = inline ?? (index < args.count ? args[index] : nil) else {
-                    throw AgentError.invalid("--\(name) needs a value.")
+                    throw AgentError.invalid("--input needs a value.")
                 }
                 if inline == nil { index += 1 }
-                let base = try readJSON(name == "json" ? text : try readFile(text))
+                let base = try readJSON(try readFile(text))
                 for (key, value) in base where object[key] == nil { object[key] = value }
                 continue
             }
@@ -106,6 +120,13 @@ enum CLIArguments {
             throw AgentError.invalid("Cannot read input file \(path).")
         }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// True when the token following `--json` is meant as a JSON input payload rather than
+    /// another flag or positional argument (so bare `--json` works as a boolean output flag).
+    static func looksLikeJSONPayload(_ token: String) -> Bool {
+        guard let first = token.drop(while: \.isWhitespace).first else { return false }
+        return first == "{" || first == "["
     }
 
     private static func readJSON(_ text: String) throws -> [String: JSONValue] {
