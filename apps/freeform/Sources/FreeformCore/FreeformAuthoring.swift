@@ -484,12 +484,19 @@ public struct FreeformTableSpec: Sendable {
     }
 }
 
+public struct FreeformTableImage: Sendable, Equatable, Encodable {
+    public let id: String
+    public let row: Int
+    public let column: Int
+}
+
 public struct FreeformTableSnapshot: Sendable, Equatable {
     public let id: String
     public let rows: Int
     public let columns: Int
     public let rtl: Bool
     public let cells: [[String]]
+    public let images: [FreeformTableImage]
 }
 
 public struct FreeformTableResult: Sendable {
@@ -1406,6 +1413,137 @@ public final class FreeformWriter: @unchecked Sendable {
             }
             let (readback, _) = try readbackBoard(boardUUID.uuidString, at: location)
             return FreeformTableResult(board: readback, table: updatedTable)
+        }
+    }
+
+    public func attachTableImage(
+        board selector: String, itemID: String, imageID: String, row: Int, column: Int, ifRevision: String? = nil
+    ) throws -> FreeformTableResult {
+        guard let tableID = UUID(uuidString: itemID), let photoID = UUID(uuidString: imageID), tableID != photoID else {
+            throw AgentError.invalid("Provide distinct table and image UUIDs.")
+        }
+        return try withBoardWrite(selector, ifRevision: ifRevision) { location, _, boardUUID in
+            let bridge = try bridgeFactory()
+            let target = FreeformTableImage(id: photoID.uuidString, row: row, column: column)
+            try bridge.withStore(at: location.database.deletingLastPathComponent()) { store in
+                let board = try bridge.loadBoard(in: store, id: boardUUID)
+                guard let table = bridge.getObjectArg(board, "getBoardItemForUUID:", tableID as NSUUID) else {
+                    throw AgentError.notFound("table", itemID)
+                }
+                guard table.responds(to: NSSelectorFromString("rowCount")) else {
+                    throw AgentError.invalid("The destination must be a table.")
+                }
+                try requireUnlocked(table, id: itemID, bridge: bridge)
+                let rows = bridge.tableRowIDs(table)
+                let columns = bridge.getObject(table, "allColumnIDs") as? [NSUUID] ?? []
+                guard rows.indices.contains(row), columns.indices.contains(column) else {
+                    throw AgentError.invalid("Table cell is out of bounds.")
+                }
+                guard let photo = bridge.getObjectArg(board, "getBoardItemForUUID:", photoID as NSUUID) else {
+                    throw AgentError.notFound("image", imageID)
+                }
+                guard let imageClass = NSClassFromString("Freeform.CRLImageItem"), photo.isKind(of: imageClass),
+                    let root = bridge.getObject(board, "rootContainer"),
+                    bridge.getObject(photo, "parentContainerItem") === root
+                else {
+                    throw AgentError.invalid("Provide a top-level image on this board.")
+                }
+                try requireUnlocked(photo, id: imageID, bridge: bridge)
+                guard !bridge.readTable(table).images.contains(where: { $0.row == row && $0.column == column }) else {
+                    throw AgentError.invalid("This cell already contains an image.")
+                }
+                let command = try bridge.makeTableAnchorCommand(
+                    item: photo, row: rows[row], column: columns[column] as UUID)
+                let cc = bridge.makeCommandController(for: board)
+                bridge.withCommandGroup(on: cc) {
+                    bridge.enqueue(bridge.makeReparentCommand(destinationContainer: table, items: [photo]), on: cc)
+                    bridge.enqueue(command, on: cc)
+                }
+                guard bridge.readTable(table).images.contains(target) else {
+                    throw PlatformError.saveFailed("Freeform did not anchor the image.")
+                }
+                try bridge.saveBoard(board)
+            }
+            guard let readback = try? getTable(board: boardUUID.uuidString, itemID: itemID),
+                readback.table.images.contains(target)
+            else {
+                throw PlatformError.mutationUnverified(
+                    type: "image", id: imageID,
+                    reason: "Could not verify the saved anchor. Read the table before retrying.")
+            }
+            return readback
+        }
+    }
+
+    public func addTableRow(
+        board selector: String, itemID: String, row: Int? = nil, cells: [String] = [], ifRevision: String? = nil
+    ) throws -> FreeformTableResult {
+        guard let tableUUID = UUID(uuidString: itemID) else {
+            throw AgentError.invalid("Invalid table item UUID '\(itemID)'.")
+        }
+        return try withBoardWrite(selector, ifRevision: ifRevision) { location, _, boardUUID in
+            let bridge = try bridgeFactory()
+            let boardsDir = location.database.deletingLastPathComponent()
+            let expected = try bridge.withStore(at: boardsDir) { nativeStore -> FreeformTableSnapshot in
+                let board = try bridge.loadBoard(in: nativeStore, id: boardUUID)
+                guard let item = bridge.getObjectArg(board, "getBoardItemForUUID:", tableUUID as NSUUID) else {
+                    throw AgentError.notFound("table", itemID)
+                }
+                guard item.responds(to: NSSelectorFromString("rowCount")) else {
+                    throw AgentError.invalid("Item '\(itemID)' is not a table.")
+                }
+                try requireUnlocked(item, id: itemID, bridge: bridge)
+                let original = bridge.readTable(item)
+                let index = row ?? original.rows
+                guard (0...original.rows).contains(index) else {
+                    throw AgentError.invalid("Row index \(index) is out of bounds. Use 0...\(original.rows).")
+                }
+                guard cells.count <= original.columns else {
+                    throw AgentError.invalid("Pass at most \(original.columns) cell values for this table.")
+                }
+                let originalRowIDs = bridge.tableRowIDs(item)
+                guard originalRowIDs.count == original.rows else {
+                    throw PlatformError.fetchFailed("Freeform table row identifiers are unavailable.")
+                }
+                let command = try bridge.makeInsertTableRowCommand(
+                    tableItem: item, before: index == original.rows ? nil : originalRowIDs[index])
+                let cc = bridge.makeCommandController(for: board)
+                bridge.withCommandGroup(on: cc) { bridge.enqueue(command, on: cc) }
+                var existingRowIDs = bridge.tableRowIDs(item)
+                guard existingRowIDs.count == originalRowIDs.count + 1 else {
+                    throw PlatformError.saveFailed("Freeform did not insert the requested row.")
+                }
+                let insertedRowID = existingRowIDs.remove(at: index)
+                guard existingRowIDs == originalRowIDs, !originalRowIDs.contains(insertedRowID) else {
+                    throw PlatformError.saveFailed("Freeform did not insert the row at the requested index.")
+                }
+                let createCells = try bridge.makeCreateTableCellsCommand(tableItem: item, rowID: insertedRowID)
+                bridge.withCommandGroup(on: cc) { bridge.enqueue(createCells, on: cc) }
+                try bridge.withCommandGroup(on: cc) {
+                    for (column, text) in cells.enumerated() where !text.isEmpty {
+                        let edit = try bridge.makeSetTableCellCommand(
+                            tableItem: item, row: index, column: column, text: text)
+                        bridge.enqueue(edit, on: cc)
+                    }
+                }
+                var expectedCells = original.cells
+                expectedCells.insert(
+                    cells + Array(repeating: "", count: original.columns - cells.count), at: index)
+                let updated = bridge.readTable(item)
+                guard updated.cells == expectedCells, updated.id == original.id, updated.rtl == original.rtl else {
+                    throw PlatformError.saveFailed("Freeform did not apply the requested table row.")
+                }
+                try bridge.saveBoard(board)
+                return updated
+            }
+            guard let readback = try? getTable(board: boardUUID.uuidString, itemID: itemID),
+                readback.table == expected
+            else {
+                throw PlatformError.mutationUnverified(
+                    type: "table", id: itemID,
+                    reason: "Freeform did not verify the saved row. Read the table before retrying.")
+            }
+            return readback
         }
     }
 
