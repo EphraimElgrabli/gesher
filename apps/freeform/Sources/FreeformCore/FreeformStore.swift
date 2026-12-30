@@ -367,8 +367,9 @@ public final class FreeformSnapshot {
         hasher.update(data: boardID)
         if let boardData { hasher.update(data: boardData) }
         hasher.update(data: Data([favorite ? 1 : 0, deleted ? 1 : 0]))
+        let capsule = db.columns("board_items").contains("capsule_data") ? "capsule_data" : "NULL"
         let itemRows = db.rows(
-            "SELECT item_uuid, parent_uuid, item_type, common_data, specific_data FROM board_items WHERE board_identifier = ? AND tombstoned = 0 ORDER BY item_uuid",
+            "SELECT item_uuid, parent_uuid, item_type, common_data, specific_data, \(capsule) FROM board_items WHERE board_identifier = ? AND tombstoned = 0 ORDER BY item_uuid",
             blob: boardID)
         for row in itemRows {
             if let id = row[0] as? Data { hasher.update(data: id) }
@@ -379,6 +380,7 @@ public final class FreeformSnapshot {
             }
             if let common = row[3] as? Data { hasher.update(data: common) }
             if let specific = row[4] as? Data { hasher.update(data: specific) }
+            if let capsuleData = row[5] as? Data { hasher.update(data: capsuleData) }
         }
         let digest = hasher.finalize()
         return digest.prefix(8).map { String(format: "%02x", $0) }.joined()

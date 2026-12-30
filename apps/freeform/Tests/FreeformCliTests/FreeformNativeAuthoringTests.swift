@@ -10,6 +10,7 @@ import XCTest
 /// Never touches the user's real group container or personal boards.
 final class FreeformNativeAuthoringTests: XCTestCase {
     private var tempHome: URL!
+    private var restoreContainerLookup: (() -> Void)?
 
     override func setUpWithError() throws {
         guard FreeformNativeBridge.status().isAvailable else {
@@ -20,12 +21,32 @@ final class FreeformNativeAuthoringTests: XCTestCase {
         let boardsDir = tempHome.appendingPathComponent(
             "Library/Group Containers/group.com.apple.freeform/Boards", isDirectory: true)
         try FileManager.default.createDirectory(at: boardsDir, withIntermediateDirectories: true)
+        try redirectSideStore(to: boardsDir.deletingLastPathComponent())
         // Bootstrap an empty native boards.db in the isolated directory using Freeform's own store.
         let bridge = try FreeformNativeBridge.load()
         try bridge.withStore(at: boardsDir) { _ in }
     }
 
+    private func redirectSideStore(to container: URL) throws {
+        let selector = #selector(FileManager.containerURL(forSecurityApplicationGroupIdentifier:))
+        let method = try XCTUnwrap(class_getInstanceMethod(FileManager.self, selector))
+        let original = method_getImplementation(method)
+        typealias Lookup = @convention(c) (FileManager, Selector, NSString) -> NSURL?
+        let lookup = unsafeBitCast(original, to: Lookup.self)
+        let fixture: @convention(block) (FileManager, NSString) -> NSURL? = { manager, identifier in
+            if identifier == "group.com.apple.freeform" { return container as NSURL }
+            return lookup(manager, selector, identifier)
+        }
+        let replacement = imp_implementationWithBlock(fixture)
+        method_setImplementation(method, replacement)
+        restoreContainerLookup = {
+            method_setImplementation(method, original)
+            imp_removeBlock(replacement)
+        }
+    }
+
     override func tearDownWithError() throws {
+        restoreContainerLookup?()
         if let tempHome {
             try? FileManager.default.removeItem(at: tempHome)
         }
@@ -63,6 +84,70 @@ final class FreeformNativeAuthoringTests: XCTestCase {
         var out = ""
         let code = FreeformApp.make(context: { context }).run(args, stdout: { out = $0 }, stderr: { _ in })
         return (code, try? JSONDecoder().decode(JSONValue.self, from: Data(out.utf8)), out)
+    }
+
+    func testTableImageRejectsInvalidTargetsWithoutChangingBoard() throws {
+        let (_, created, _) = run(["boards", "create", "QA-gesher-table-image"])
+        let board = try XCTUnwrap(created?["board"]?["id"]?.stringValue)
+        let (_, added, _) = run(["items", "add-table", board, "--cells", #"[["Model","Photo"],["First",""]]"#])
+        let table = try XCTUnwrap(added?["item"]?["id"]?.stringValue)
+        let (_, shape, _) = run(["items", "add-shape", board, "--text", "Shape", "--x", "50", "--y", "100"])
+        let shapeID = try XCTUnwrap(shape?["item"]?["id"]?.stringValue)
+        let revision = try XCTUnwrap(shape?["revision"]?.stringValue)
+        let command = ["items", "table-attach-image", board, "--item", table, "--row", "1", "--column", "1", "--image"]
+        XCTAssertEqual(run(command + [table]).0, 64)
+        XCTAssertEqual(run(command + [shapeID]).0, 64)
+        XCTAssertEqual(run(command + [shapeID, "--if-revision", "stale"]).1?["error"]?["code"], "revision_mismatch")
+        let invalid = ["items", "table-attach-image", board, "--item", table, "--row", "2", "--column", "0", "--image"]
+        XCTAssertEqual(run(invalid + [UUID().uuidString]).0, 64)
+        let (_, result, _) = run(["items", "table-get", board, "--item", table])
+        XCTAssertEqual(result?["revision"]?.stringValue, revision)
+        XCTAssertEqual(result?["table"]?["images"], .array([]))
+        XCTAssertEqual(result?["table"]?["cells"], .array([.array(["Model", "Photo"]), .array(["First", ""])]))
+    }
+
+    func testAddTableRowPreservesExistingRowsAndAllowsEditingBlankCells() throws {
+        if try FreeformNativeBridge.load().offsets.tableRow == nil {
+            throw XCTSkip("Table row insertion is not verified for this Freeform build.")
+        }
+        let (createCode, created, createOutput) = run(["boards", "create", "QA-gesher-table-row"])
+        XCTAssertEqual(createCode, 0, createOutput)
+        let board = try XCTUnwrap(created?["board"]?["id"]?.stringValue)
+        let (addCode, added, addOutput) = run([
+            "items", "add-table", board, "--cells", #"[["Model","Status"],["First","Open"]]"#,
+        ])
+        XCTAssertEqual(addCode, 0, addOutput)
+        let table = try XCTUnwrap(added?["item"]?["id"]?.stringValue)
+        let command = ["items", "table-add-row", board, "--item", table]
+        let revision = try XCTUnwrap(added?["revision"]?.stringValue)
+        let (appendCode, appended, appendOutput) = run(command + ["--cell", "Last", "--if-revision", revision])
+        XCTAssertEqual(appendCode, 0, appendOutput)
+        XCTAssertEqual(appended?["table"]?["id"], .string(table))
+        XCTAssertNotEqual(appended?["revision"]?.stringValue, revision)
+        let (staleCode, staleJSON, _) = run(command + ["--if-revision", revision])
+        XCTAssertEqual(staleCode, 1)
+        XCTAssertEqual(staleJSON?["error"]?["code"], "revision_mismatch")
+        XCTAssertEqual(
+            appended?["table"]?["cells"],
+            .array([.array(["Model", "Status"]), .array(["First", "Open"]), .array(["Last", ""])]))
+
+        let (insertCode, _, insertOutput) = run(command + ["--row", "1"])
+        XCTAssertEqual(insertCode, 0, insertOutput)
+        let (editCode, _, editOutput) = run([
+            "items", "table-set-cell", board, "--item", table, "--row", "1", "--column", "1", "--text", "Ready",
+        ])
+        XCTAssertEqual(editCode, 0, editOutput)
+        let (invalidIndexCode, _, _) = run(command + ["--row", "5"])
+        XCTAssertEqual(invalidIndexCode, 64)
+        let (tooManyCellsCode, _, _) = run(command + ["--cell", "one", "--cell", "two", "--cell", "three"])
+        XCTAssertEqual(tooManyCellsCode, 64)
+        let (readCode, saved, readOutput) = run(["items", "table-get", board, "--item", table])
+        XCTAssertEqual(readCode, 0, readOutput)
+        XCTAssertEqual(
+            saved?["table"]?["cells"],
+            .array([
+                .array(["Model", "Status"]), .array(["", "Ready"]), .array(["First", "Open"]), .array(["Last", ""]),
+            ]))
     }
 
     /// Issue #1 Acceptance Criterion 1: create a board with 5 separately editable nodes at requested

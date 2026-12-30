@@ -54,6 +54,21 @@ _ObjCCallSwiftMethod4:
     ldp x20, x19, [sp], #32
     retab
 
+.p2align 2
+.globl _ObjCCallSwiftValue3
+_ObjCCallSwiftValue3:
+    pacibsp
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x16, x0
+    mov x0, x1
+    mov x1, x2
+    mov x2, x3
+    mov x8, x4
+    blr x16
+    ldp x29, x30, [sp], #16
+    retab
+
 // Throwing static generic initializer of a protocol extension, e.g. Coherence's
 // `CRDT.init(serializedData:)`: x0/x1 = the two-word argument (consumed), x2 = Self metadata,
 // x3 = Self's witness table, x20 = Self metatype (swiftself), x8 = indirect result,
